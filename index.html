@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>손으로 배우는 기타 연습</title>
+<!-- 손 인식 라이브러리(MediaPipe Hands, 무료) -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<!-- 파이어베이스(기록 저장용) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<style>
+/* ===== 화면 모양(CSS) ===== */
+*{box-sizing:border-box}
+body{margin:0;background:#14161c;color:#fff;font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.wrap{max-width:720px;margin:0 auto;padding:10px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+h1{font-size:18px;margin:0}
+button,select{font:inherit;border:0;border-radius:10px;padding:10px 12px;background:#2b3040;color:#fff}
+button:active{transform:scale(.97)}
+button.on{background:#ff8a00}
+button.big{background:#22c55e;font-weight:700;width:100%;font-size:17px;padding:14px}
+#stage{position:relative;width:100%;background:#000;border-radius:14px;overflow:hidden}
+#cv{width:100%;height:auto;display:block;max-height:70vh;object-fit:contain;background:#000}
+#video{display:none}
+#modeBadge{position:absolute;left:8px;bottom:8px;background:#000a;padding:4px 10px;border-radius:20px;font-size:13px}
+#modeSwitch{position:absolute;right:8px;top:8px;padding:6px 10px;font-size:12px;background:#000b}
+.row{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.row>*{flex:1;min-width:0}
+#status{margin:8px 2px;font-size:14px;color:#ffd98a;min-height:20px}
+.modal{display:none;position:fixed;inset:0;background:#000c;z-index:9;align-items:center;justify-content:center;padding:16px}
+.modal.show{display:flex}
+.card{background:#20242f;border-radius:16px;padding:18px;width:100%;max-width:440px;max-height:85vh;overflow:auto}
+.card h2{margin:0 0 10px;font-size:20px}
+.item{background:#14161c;border-radius:10px;padding:10px;margin:6px 0;font-size:14px;line-height:1.5}
+.big-num{font-size:44px;font-weight:800;color:#ffd24a;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🎸 손으로 배우는 기타 연습</h1>
+    <button id="histBtn">📋 기록</button>
+  </header>
+
+  <div id="stage">
+    <video id="video" playsinline muted></video>
+    <canvas id="cv" width="480" height="640"></canvas>
+    <div id="modeBadge">가상 손동작 모드</div>
+    <button id="modeSwitch">모드: 자동</button>
+  </div>
+  <div id="status">먼저 '📷 카메라 켜기'를 눌러주세요.</div>
+
+  <div class="row">
+    <button id="camBtn">📷 카메라 켜기</button>
+    <button id="flipBtn">🔄 앞/뒤 카메라</button>
+    <button id="mirrorBtn" class="on">↔ 거울 모드</button>
+  </div>
+  <div class="row">
+    <select id="song"></select>
+  </div>
+  <div class="row">
+    <button class="spd" data-s="0.5">0.5배속</button>
+    <button class="spd" data-s="0.75">0.75배속</button>
+    <button class="spd on" data-s="1">1배속</button>
+  </div>
+  <div class="row">
+    <button id="regionBtn">🟦 기타 영역 지정</button>
+  </div>
+  <div class="row"><button id="startBtn" class="big">▶ 연습 시작</button></div>
+</div>
+
+<!-- 결과 창 -->
+<div class="modal" id="resultModal"><div class="card">
+  <h2>🎉 연습 결과</h2>
+  <div class="big-num" id="rAcc">0%</div>
+  <div class="item" id="rInfo"></div>
+  <div class="item" id="rSave">저장 중…</div>
+  <button class="big" onclick="closeModals()">닫기</button>
+</div></div>
+
+<!-- 기록 창 -->
+<div class="modal" id="histModal"><div class="card">
+  <h2>📋 최근 연습 기록</h2>
+  <div id="histList">불러오는 중…</div>
+  <button class="big" onclick="closeModals()" style="margin-top:10px">닫기</button>
+</div></div>
+
+<script>
+/* =====================================================================
+   ★★★ 1. 여기에 내 파이어베이스 설정을 붙여넣으세요 ★★★
+   파이어베이스 콘솔 → 프로젝트 설정(톱니바퀴) → 내 앱 → 웹 앱(</>) 에서
+   나오는 firebaseConfig = { ... } 안의 내용을 아래에 그대로 바꿔 넣으면 끝!
+   (넣지 않아도 앱은 작동하고, 기록은 이 기기 안에만 저장돼요)
+   ===================================================================== */
+const firebaseConfig = {
+  apiKey: "여기에_붙여넣기",
+  authDomain: "여기에_붙여넣기",
+  projectId: "여기에_붙여넣기",
+  storageBucket: "여기에_붙여넣기",
+  messagingSenderId: "여기에_붙여넣기",
+  appId: "여기에_붙여넣기"
+};
+/* ===================================================================== */
+
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d'), video = $('video');
+
+/* ---------- 2. 노래와 코드 데이터 ----------
+   pat(박자 패턴): 한 마디를 8칸(8분음표)으로 나눈 것
+   D = 아래로 치기(다운), U = 위로 치기(업), - = 쉬기
+   f(손가락): 손가락번호 : [줄번호, 프렛번호]  (6번줄=가장 굵은 줄)
+   손가락번호: 1검지 2중지 3약지 4소지 */
+const CHORDS = {
+  C : {f:{1:[2,1],2:[4,2],3:[5,3]}},
+  G : {f:{2:[5,2],3:[6,3],4:[1,3]}},
+  Am: {f:{1:[2,1],2:[4,2],3:[3,2]}},
+  Em: {f:{2:[5,2],3:[4,2]}},
+  D : {f:{1:[3,2],2:[1,2],3:[2,3]}}
+};
+const SONGS = [
+  {name:'첫걸음 4코드 (C-G-Am-Em)', bpm:70, prog:['C','G','Am','Em'], pat:'D-DU-UDU'},
+  {name:'포크 3코드 (G-C-D)',       bpm:80, prog:['G','C','D','G'],   pat:'D-D-D-D-'},
+  {name:'잔잔한 발라드 (Em-C-G-D)', bpm:60, prog:['Em','C','G','D'],  pat:'D-D-DUDU'}
+];
+const REPEAT = 3; // 코드 진행을 몇 번 반복할지
+const FCOLOR = {1:'#ff3b3b',2:'#ffd400',3:'#2ecc40',4:'#2f80ff'}; // 검지빨강 중지노랑 약지초록 소지파랑
+const TIPS = {1:8,2:12,3:16,4:20};   // 손가락 끝 번호
+const PIPS = {1:6,2:10,3:14,4:18};   // 손가락 두번째 마디 번호
+const LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+SONGS.forEach((s,i)=>{ const o=document.createElement('option'); o.value=i; o.textContent='🎵 '+s.name; $('song').appendChild(o); });
+
+/* ---------- 3. 상태(기억해두는 값들) ---------- */
+let mirror=true, facing='user', speed=1;
+let manual='auto', autoMode='virt', guitarScore=0;   // 모드 관련
+let region=null, refDensity=0, drawingRegion=false, dragA=null, dragB=null; // 기타 영역
+let hands=null, busy=false, stream=null, camOn=false, gotFirst=false;
+let trail=[], lastStrum={t:0,dir:''}, flash={t:0,dir:''}, fb={txt:'',color:'#fff',t:0};
+let G=null, audioCtx=null, lastStep=-99, lastGuitarCheck=0;
+
+function setStatus(t){ $('status').textContent=t; }
+function effMode(){ return manual==='auto' ? autoMode : manual; }
+function closeModals(){ document.querySelectorAll('.modal').forEach(m=>m.classList.remove('show')); }
+
+/* ---------- 4. 버튼 연결 ---------- */
+document.querySelectorAll('.spd').forEach(b=>b.onclick=()=>{
+  if(G) return; speed=parseFloat(b.dataset.s);
+  document.querySelectorAll('.spd').forEach(x=>x.classList.toggle('on',x===b));
+});
+$('mirrorBtn').onclick=()=>{ mirror=!mirror; $('mirrorBtn').classList.toggle('on',mirror); trail=[]; };
+$('modeSwitch').onclick=()=>{
+  manual = manual==='auto' ? 'real' : manual==='real' ? 'virt' : 'auto';
+  $('modeSwitch').textContent='모드: '+({auto:'자동',real:'실제기타',virt:'가상'}[manual]);
+};
+$('camBtn').onclick=startCam;
+$('flipBtn').onclick=()=>{ facing = facing==='user'?'environment':'user'; if(camOn) startCam(); };
+$('startBtn').onclick=()=> G ? finishGame() : startGame();
+$('histBtn').onclick=showHistory;
+$('regionBtn').onclick=()=>{
+  if(!camOn){ setStatus('먼저 카메라를 켜주세요.'); return; }
+  drawingRegion=true; cv.style.touchAction='none';
+  setStatus('기타를 든 채로, 기타 목 부분을 손가락으로 쭉 끌어서 네모로 표시해주세요.');
+};
+
+/* 기타 영역 네모 그리기 (마우스/터치 모두 가능) */
+function pt(e){ const r=cv.getBoundingClientRect();
+  // 화면 위치(0~1)를 구하고, 거울 모드면 다시 뒤집어서 "카메라 원본 위치"로 저장
+  let fx=(e.clientX-r.left)/r.width, fy=(e.clientY-r.top)/r.height;
+  return {x: mirror?1-fx:fx, y:fy}; }
+cv.addEventListener('pointerdown',e=>{ if(drawingRegion){ dragA=pt(e); dragB=dragA; cv.setPointerCapture(e.pointerId);} });
+cv.addEventListener('pointermove',e=>{ if(drawingRegion&&dragA) dragB=pt(e); });
+cv.addEventListener('pointerup',()=>{
+  if(!drawingRegion||!dragA) return;
+  const x0=Math.min(dragA.x,dragB.x), x1=Math.max(dragA.x,dragB.x), y0=Math.min(dragA.y,dragB.y), y1=Math.max(dragA.y,dragB.y);
+  drawingRegion=false; cv.style.touchAction='auto'; dragA=dragB=null;
+  if(x1-x0<0.08||y1-y0<0.04){ setStatus('네모가 너무 작아요. 다시 지정해주세요.'); return; }
+  region={x:x0,y:y0,w:x1-x0,h:y1-y0};
+  refDensity=edgeDensity(); guitarScore=6;
+  setStatus('기타 영역 저장! 이제 기타가 이 영역에 보이면 자동으로 "실제 기타 모드"가 돼요.');
+});
+
+/* ---------- 5. 카메라 켜기 + 손 인식 시작 ---------- */
+async function startCam(){
+  try{
+    if(stream) stream.getTracks().forEach(t=>t.stop());
+    const portrait = innerHeight>innerWidth;   // 휴대폰 세로면 세로 영상 요청
+    stream = await navigator.mediaDevices.getUserMedia({audio:false,
+      video:{facingMode:facing, width:{ideal:portrait?480:640}, height:{ideal:portrait?640:480}}});
+    video.srcObject=stream; await video.play();
+    cv.width=video.videoWidth; cv.height=video.videoHeight;
+    if(!hands){
+      setStatus('손 인식 준비 중… (처음엔 몇 초 걸려요)');
+      hands=new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+f});
+      hands.setOptions({maxNumHands:2, modelComplexity:1, minDetectionConfidence:0.6, minTrackingConfidence:0.5});
+      hands.onResults(onResults);
+    }
+    if(!camOn){ camOn=true; loop(); }
+    $('camBtn').textContent='📷 카메라 다시 켜기';
+  }catch(err){
+    const n=err.name;
+    setStatus(n==='NotAllowedError' ? '카메라 권한이 막혀 있어요. 주소창 왼쪽 자물쇠 → 카메라 → 허용으로 바꿔주세요.'
+      : n==='NotFoundError' ? '카메라를 찾을 수 없어요.' : '카메라 오류: '+err.message);
+  }
+}
+async function loop(){
+  if(video.readyState>=2 && !busy){
+    busy=true;
+    if(cv.width!==video.videoWidth){ cv.width=video.videoWidth; cv.height=video.videoHeight; }
+    try{ await hands.send({image:video}); }catch(e){}
+    busy=false;
+  }
+  requestAnimationFrame(loop);
+}
+
+/* ---------- 6. 손 구분, 손가락 굽힘, 스트럼 감지 ---------- */
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function assignHands(list){
+  // 화면에서 왼쪽에 있는 손 = 나의 왼손(거울 모드일 때). 거울이 꺼져 있으면 반대.
+  const arr=list.map(h=>({h,x:h[0].x})).sort((a,b)=>a.x-b.x);
+  let L=null,R=null;
+  if(arr.length>=2){ L=arr[0].h; R=arr[arr.length-1].h; }
+  else if(arr.length===1){ if(arr[0].x<0.5) L=arr[0].h; else R=arr[0].h; }
+  // 카메라 원본 기준: 원본 왼쪽 = 거울 화면 왼쪽 = 내 오른손... 아래서 정리
+  // 원본(거울 아님)에서 x가 작은 손은 화면 오른쪽에 보여요 → 사람 왼쪽 손이 아니라 오른손.
+  // 거울 모드: 화면에서 왼쪽에 보이는 손 = 내 왼손 = 원본에서 x가 큰 손.
+  return mirror ? {left:R, right:L} : {left:L, right:R};
+}
+function isBent(h,k){ return dist(h[TIPS[k]],h[0]) < dist(h[PIPS[k]],h[0])*1.02; }
+function matchChord(h,name){
+  const need=Object.keys(CHORDS[name].f).map(Number);
+  const bentReq=need.filter(k=>isBent(h,k)).length;
+  const extra=[1,2,3,4].filter(k=>!need.includes(k)&&isBent(h,k)).length;
+  const must = effMode()==='real' ? Math.ceil(need.length*0.67) : need.length; // 실제 기타는 조금 너그럽게
+  return bentReq>=must && extra<=1;
+}
+function trackStrum(h,now){
+  const x=(h[0].x+h[9].x)/2, y=(h[0].y+h[9].y)/2;
+  trail.push({x,y,t:now});
+  const old=trail.find(p=>now-p.t<=110);
+  if(!old||old===trail[trail.length-1]) return;
+  const v=(y-old.y)/((now-old.t)/1000);         // 초당 화면 높이 몇 칸 움직였나
+  const dir = v>1.0?'D' : v<-1.0?'U' : '';
+  if(dir && now-lastStrum.t>170 && (dir!==lastStrum.dir||now-lastStrum.t>320)){
+    lastStrum={t:now,dir}; onStrum(dir,now);
+  }
+}
+
+/* ---------- 7. 게임(연습) 진행 ---------- */
+const tgt=j=>G && j>=0 && j<G.bars*8 && G.song.pat[j%8]!=='-';
+const win=()=>Math.max(0.15,0.4*G.stepDur);
+function startGame(){
+  if(!camOn){ setStatus('먼저 카메라를 켜주세요.'); return; }
+  audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+  const s=SONGS[$('song').value];
+  G={song:s, stepDur:60/s.bpm/2/speed, bars:s.prog.length*REPEAT, startT:performance.now()+3000,
+     hits:0, miss:0, judged:{}, chordOK:{}, combo:0, maxCombo:0, modeTime:{real:0,virt:0}, lastT:performance.now()};
+  lastStep=-99; $('startBtn').textContent='⏹ 연습 끝내기'; setStatus('');
+}
+function beep(accent){
+  if(!audioCtx) return;
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.frequency.value=accent?1000:700; g.gain.value=0.06;
+  o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.05);
+}
+function say(txt,color){ fb={txt,color,t:performance.now()}; }
+function onStrum(dir,now){
+  flash={t:now,dir};
+  if(!G) return;
+  const t=(now-G.startT)/1000, sd=G.stepDur;
+  let best=-1,bd=9;
+  for(let j=Math.round(t/sd)-1;j<=Math.round(t/sd)+1;j++){
+    const d=Math.abs(t-j*sd);
+    if(tgt(j)&&!G.judged[j]&&d<=win()&&d<bd){best=j;bd=d;}
+  }
+  if(best<0) return;
+  if(G.song.pat[best%8]!==dir){ say('방향이 달라요!','#ff9f43'); return; }
+  G.judged[best]='hit'; G.hits++; G.combo++; G.maxCombo=Math.max(G.maxCombo,G.combo);
+  say(bd<win()/2?'완벽! ✨':'좋아요!','#7CFC00');
+}
+function updateGame(now,left){
+  const t=(now-G.startT)/1000, sd=G.stepDur, step=Math.floor(t/sd);
+  G.modeTime[effMode()]+=(now-G.lastT)/1000; G.lastT=now;
+  if(step!==lastStep){ lastStep=step; beep(((step%2)+2)%2===0); }
+  const bar=Math.floor(step/8);
+  if(step>=0&&bar<G.bars&&left&&!G.chordOK[bar]&&matchChord(left,G.song.prog[bar%G.song.prog.length])){
+    G.chordOK[bar]=true; G.combo++; G.maxCombo=Math.max(G.maxCombo,G.combo); say('코드 OK! 👍','#4dd0ff');
+  }
+  for(let j=Math.max(0,step-3);j<=step;j++){
+    if(tgt(j)&&!G.judged[j]&&t>j*sd+win()){ G.judged[j]='miss'; G.miss++; G.combo=0; say('놓쳤어요','#ff6b6b'); }
+  }
+  if(step>=G.bars*8+1) finishGame();
+}
+function finishGame(){
+  const g=G; G=null; $('startBtn').textContent='▶ 연습 시작';
+  const judged=g.hits+g.miss, okN=Object.keys(g.chordOK).length;
+  const barsSeen=lastStep>=0?Math.min(g.bars,Math.floor(lastStep/8)+1):0;
+  if(judged+barsSeen===0){ setStatus('연습 시간이 너무 짧아서 기록하지 않았어요.'); return; }
+  const acc=Math.round(100*(g.hits+okN)/(judged+barsSeen));
+  const sec=Math.max(0,Math.round((performance.now()-g.startT)/1000));
+  const mode=g.modeTime.real>g.modeTime.virt?'실제 기타 보조':'가상 손동작';
+  const r={song:g.song.name, mode, accuracy:acc, maxCombo:g.maxCombo, durationSec:sec, speed};
+  $('rAcc').textContent=acc+'%';
+  $('rInfo').innerHTML=`🎵 곡: ${r.song}<br>🖐 모드: ${mode}<br>🔥 최고 콤보: ${r.maxCombo}<br>⏱ 연습 시간: ${sec}초<br>⚡ 속도: ${speed}배속`;
+  $('rSave').textContent='저장 중…'; $('resultModal').classList.add('show');
+  saveResult(r);
+}
+
+/* ---------- 8. 파이어베이스 저장 / 기록 보기 ---------- */
+let db=null;
+const fbReady = firebaseConfig.projectId && !firebaseConfig.projectId.includes('여기에');
+try{ if(fbReady){ firebase.initializeApp(firebaseConfig); db=firebase.firestore(); } }catch(e){ console.warn(e); }
+function localLogs(){ try{return JSON.parse(localStorage.getItem('guitarLogs')||'[]');}catch(e){return[];} }
+async function saveResult(r){
+  try{ const l=localLogs(); l.unshift({...r,ms:Date.now()}); localStorage.setItem('guitarLogs',JSON.stringify(l.slice(0,50))); }catch(e){}
+  if(!db){ $('rSave').textContent='📱 이 기기에만 저장됨 (파이어베이스 설정을 넣으면 클라우드에도 저장돼요)'; return; }
+  try{
+    await db.collection('practice_logs').add({...r, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    $('rSave').textContent='☁️ 파이어베이스에 저장 완료!';
+  }catch(e){ $('rSave').textContent='⚠️ 클라우드 저장 실패 (Firestore 규칙/설정 확인). 이 기기에는 저장됨. '+e.code; }
+}
+async function showHistory(){
+  $('histModal').classList.add('show'); $('histList').textContent='불러오는 중…';
+  let rows=[];
+  try{
+    if(db){
+      const snap=await db.collection('practice_logs').orderBy('createdAt','desc').limit(20).get();
+      rows=snap.docs.map(d=>{const x=d.data(); return {...x, ms:x.createdAt?x.createdAt.toMillis():Date.now()};});
+    } else rows=localLogs().slice(0,20);
+  }catch(e){ rows=localLogs().slice(0,20); }
+  $('histList').innerHTML = rows.length ? rows.map(x=>
+    `<div class="item"><b>${x.song}</b><br>${new Date(x.ms).toLocaleString('ko-KR')}<br>
+     ${x.mode} · 정확도 ${x.accuracy}% · 최고콤보 ${x.maxCombo} · ${x.durationSec}초 · ${x.speed}배속</div>`).join('')
+    : '<div class="item">아직 기록이 없어요. 연습을 해보세요!</div>';
+}
+
+/* ---------- 9. 기타 감지(영역 안의 선/윤곽선이 많은지 확인) ---------- */
+const sc=document.createElement('canvas'); sc.width=48; sc.height=24;
+const sctx=sc.getContext('2d',{willReadFrequently:true});
+function edgeDensity(){
+  if(!region) return 0;
+  const vw=video.videoWidth, vh=video.videoHeight;
+  sctx.drawImage(video,region.x*vw,region.y*vh,region.w*vw,region.h*vh,0,0,48,24);
+  const d=sctx.getImageData(0,0,48,24).data, g=i=>d[i*4]*0.3+d[i*4+1]*0.59+d[i*4+2]*0.11;
+  let c=0;
+  for(let y=0;y<23;y++)for(let x=0;x<47;x++){
+    const i=y*48+x; if(Math.abs(g(i+1)-g(i))+Math.abs(g(i+48)-g(i))>50) c++;
+  }
+  return c/(47*23);
+}
+function checkGuitar(now){
+  if(!region||refDensity<=0||now-lastGuitarCheck<500) return;
+  lastGuitarCheck=now;
+  const present = edgeDensity()>=refDensity*0.65;
+  guitarScore=Math.max(0,Math.min(6,guitarScore+(present?1:-1)));   // 여러 번 연속 확인해야 바뀜(오작동 방지)
+  if(guitarScore>=4) autoMode='real'; else if(guitarScore<=1) autoMode='virt';
+}
+
+/* ---------- 10. 화면 그리기 ---------- */
+function rr(x,y,w,h,r,fill){ ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fillStyle=fill; ctx.fill(); }
+function txt(s,x,y,size,color,align){ ctx.font='bold '+size+'px sans-serif'; ctx.fillStyle=color; ctx.textAlign=align||'left'; ctx.fillText(s,x,y); }
+function drawChordCard(name,next,ok,u){
+  const x=8*u,y=8*u,w=132*u,h=170*u;
+  rr(x,y,w,h,12*u,'#000c');
+  txt(name,x+10*u,y+34*u,30*u,'#fff');
+  txt(next?'다음: '+next:'',x+w-8*u,y+26*u,13*u,'#bbb','right');
+  // 지판 그림 (6줄 x 4프렛)
+  const fx=x+20*u,fy=y+50*u,fw=92*u,fh=90*u;
+  ctx.strokeStyle='#888'; ctx.lineWidth=1.5*u;
+  for(let i=0;i<6;i++){ ctx.beginPath(); ctx.moveTo(fx+i*fw/5,fy); ctx.lineTo(fx+i*fw/5,fy+fh); ctx.stroke(); }
+  for(let i=0;i<=4;i++){ ctx.beginPath(); ctx.moveTo(fx,fy+i*fh/4); ctx.lineTo(fx+fw,fy+i*fh/4); ctx.stroke(); }
+  const f=CHORDS[name].f;
+  for(const k in f){ const [s,fr]=f[k]; const cx=fx+(6-s)*fw/5, cy=fy+(fr-0.5)*fh/4;
+    ctx.beginPath(); ctx.arc(cx,cy,8*u,0,7); ctx.fillStyle=FCOLOR[k]; ctx.fill();
+    txt(k,cx,cy+5*u,12*u,'#000','center'); }
+  txt(ok?'✔ 코드 좋아요':'✋ 손가락 모양!',x+w/2,y+h-8*u,13*u,ok?'#7CFC00':'#ffd98a','center');
+}
+function drawBeatBar(now,u){
+  const W=cv.width,H=cv.height, x0=10*u,bw=W-20*u,y=H-62*u,bh=46*u,cw=bw/8;
+  const song=G?G.song:SONGS[$('song').value];
+  let t=0,sd=60/song.bpm/2/speed,step=0,bar=0;
+  if(G){ t=(now-G.startT)/1000; sd=G.stepDur; step=Math.floor(t/sd); bar=Math.max(0,Math.floor(step/8)); }
+  for(let i=0;i<8;i++){
+    const c=song.pat[i], j=bar*8+i, st=G&&G.judged[j];
+    rr(x0+i*cw+2,y,cw-4,bh,8*u, st==='hit'?'#1e8f3e':st==='miss'?'#9b2c2c':'#000b');
+    if(G&&step===j) { ctx.strokeStyle='#fff'; ctx.lineWidth=3*u; ctx.beginPath(); ctx.roundRect(x0+i*cw+2,y,cw-4,bh,8*u); ctx.stroke(); }
+    txt(c==='D'?'⬇':c==='U'?'⬆':'·', x0+i*cw+cw/2, y+31*u, 24*u, c==='-'?'#777':'#fff','center');
+  }
+  if(G&&t>=0&&bar<G.bars){   // 움직이는 막대: 화살표 위에 올 때 치세요!
+    const px=x0+((t-bar*8*sd)/(8*sd))*bw; ctx.fillStyle='#ffd24a'; ctx.fillRect(px-2*u,y-6*u,4*u,bh+12*u);
+  }
+}
+function onResults(res){
+  gotFirst=true;
+  const W=cv.width,H=cv.height,u=W/480,now=performance.now();
+  ctx.save(); if(mirror){ctx.translate(W,0);ctx.scale(-1,1);} ctx.drawImage(video,0,0,W,H); ctx.restore();
+  const X=x=>(mirror?1-x:x)*W, Y=y=>y*H;
+  const list=res.multiHandLandmarks||[];
+  const {left,right}=assignHands(list);
+  if(right) trackStrum(right,now);
+  trail=trail.filter(p=>now-p.t<700);
+  checkGuitar(now);
+
+  // 기타 영역 네모
+  const rg = drawingRegion&&dragA ? {x:Math.min(dragA.x,dragB.x),y:Math.min(dragA.y,dragB.y),w:Math.abs(dragA.x-dragB.x),h:Math.abs(dragA.y-dragB.y)} : region;
+  if(rg){ const a=X(rg.x),b=X(rg.x+rg.w); ctx.strokeStyle=drawingRegion?'#fff':'#4dd0ff'; ctx.setLineDash([8*u,6*u]); ctx.lineWidth=2*u;
+    ctx.strokeRect(Math.min(a,b),Y(rg.y),Math.abs(b-a),rg.h*H); ctx.setLineDash([]); }
+
+  // 오른손 궤적(잔상)
+  for(let i=1;i<trail.length;i++){ const a=trail[i-1],b=trail[i],al=1-(now-b.t)/700;
+    ctx.strokeStyle=`rgba(255,170,0,${al})`; ctx.lineWidth=8*u*al; ctx.lineCap='round';
+    ctx.beginPath(); ctx.moveTo(X(a.x),Y(a.y)); ctx.lineTo(X(b.x),Y(b.y)); ctx.stroke(); }
+
+  // 손 뼈대 + 손가락 색 점
+  list.forEach(h=>{
+    ctx.strokeStyle='#ffffff77'; ctx.lineWidth=2*u;
+    LINES.forEach(([a,b])=>{ ctx.beginPath(); ctx.moveTo(X(h[a].x),Y(h[a].y)); ctx.lineTo(X(h[b].x),Y(h[b].y)); ctx.stroke(); });
+    for(const k in TIPS){ const p=h[TIPS[k]]; ctx.beginPath(); ctx.arc(X(p.x),Y(p.y),9*u,0,7);
+      ctx.fillStyle=FCOLOR[k]; ctx.fill(); ctx.strokeStyle='#fff'; ctx.lineWidth=2*u; ctx.stroke(); }
+    const lab=h===left?'왼손':h===right?'오른손':''; if(lab) txt(lab,X(h[0].x),Y(h[0].y)+24*u,14*u,'#fff','center');
+  });
+
+  // 코드 카드
+  const song=G?G.song:SONGS[$('song').value];
+  let cur=song.prog[0], nxt=song.prog[1], t=0, step=0;
+  if(G){ t=(now-G.startT)/1000; step=Math.floor(t/G.stepDur); const b=Math.max(0,Math.floor(step/8));
+    cur=song.prog[b%song.prog.length]; nxt=b+1<G.bars?song.prog[(b+1)%song.prog.length]:''; }
+  const ok = left && matchChord(left,cur);
+  drawChordCard(cur,nxt,ok,u);
+  drawBeatBar(now,u);
+  if(G) updateGame(now,left);
+
+  // 콤보 / 카운트다운 / 피드백 / 스트럼 표시
+  if(G){ txt('🔥 콤보 '+G.combo,W/2+30*u,34*u,26*u,'#ffd24a','center');
+    if(t<0) txt(String(Math.ceil(-t)),W/2,H/2,110*u,'#fff','center'); }
+  if(now-fb.t<700) txt(fb.txt,W/2,H*0.45,34*u,fb.color,'center');
+  if(now-flash.t<350) txt(flash.dir==='D'?'⬇ 다운':'⬆ 업',W-16*u,H*0.3,24*u,'#ffa500','right');
+
+  // 안내 문구
+  let tip='';
+  if(!list.length) tip='손을 화면에 보여주세요 🖐';
+  else if(!left) tip='왼손(코드 잡는 손)도 보여주세요';
+  else if(!right) tip='오른손(스트럼 치는 손)도 보여주세요';
+  if(tip) txt(tip,W/2,H-76*u,16*u,'#ffd98a','center');
+
+  // 모드 이름
+  $('modeBadge').textContent = effMode()==='real' ? '🎸 실제 기타 보조 모드' : '🖐 가상 손동작 모드';
+  if(!G && !drawingRegion && status.textContent.startsWith('손 인식 준비')) setStatus('준비 완료! 곡을 고르고 연습을 시작하세요.');
+}
+const status=$('status');
+</script>
+</body>
+</html>
