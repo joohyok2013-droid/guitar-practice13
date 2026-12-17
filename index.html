@@ -60,6 +60,10 @@ button.big{background:#22c55e;font-weight:700;width:100%;font-size:17px;padding:
   <div class="row">
     <select id="song"></select>
   </div>
+  <div class="row" id="chordRow"></div>
+  <div class="row">
+    <button id="soundBtn" class="on">🔊 소리 켜짐</button>
+  </div>
   <div class="row">
     <button class="spd" data-s="0.5">0.5배속</button>
     <button class="spd" data-s="0.75">0.75배속</button>
@@ -113,11 +117,11 @@ const cv = $('cv'), ctx = cv.getContext('2d'), video = $('video');
    f(손가락): 손가락번호 : [줄번호, 프렛번호]  (6번줄=가장 굵은 줄)
    손가락번호: 1검지 2중지 3약지 4소지 */
 const CHORDS = {
-  C : {f:{1:[2,1],2:[4,2],3:[5,3]}},
-  G : {f:{2:[5,2],3:[6,3],4:[1,3]}},
-  Am: {f:{1:[2,1],2:[4,2],3:[3,2]}},
-  Em: {f:{2:[5,2],3:[4,2]}},
-  D : {f:{1:[3,2],2:[1,2],3:[2,3]}}
+  C : {m:[6],   f:{1:[2,1],2:[4,2],3:[5,3]}},
+  G : {m:[],    f:{2:[5,2],3:[6,3],4:[1,3]}},
+  Am: {m:[6],   f:{1:[2,1],2:[4,2],3:[3,2]}},
+  Em: {m:[],    f:{2:[5,2],3:[4,2]}},
+  D : {m:[6,5], f:{1:[3,2],2:[1,2],3:[2,3]}}   // m = 치지 않는 줄
 };
 const SONGS = [
   {name:'첫걸음 4코드 (C-G-Am-Em)', bpm:70, prog:['C','G','Am','Em'], pat:'D-DU-UDU'},
@@ -182,9 +186,75 @@ cv.addEventListener('pointerup',()=>{
   setStatus('기타 영역 저장! 이제 기타가 이 영역에 보이면 자동으로 "실제 기타 모드"가 돼요.');
 });
 
+/* ---------- 소리: 기타 줄 튕기는 소리를 코드로 직접 만들어요 ---------- */
+let soundOn=true, selChord=null, curLeft=null;
+const OPEN=[0,329.63,246.94,196.0,146.83,110.0,82.41];   // 1~6번줄의 빈 줄 음높이(Hz)
+function initAudio(){
+  audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended') audioCtx.resume();   // 휴대폰은 버튼을 눌러야 소리가 나요
+}
+const ksCache={};
+function pluck(f){   // 줄 하나를 튕긴 소리 (Karplus-Strong 방식)
+  const sr=audioCtx.sampleRate, key=f.toFixed(1)+'_'+sr;
+  if(ksCache[key]) return ksCache[key];
+  const len=Math.floor(sr*1.8), N=Math.round(sr/f), out=new Float32Array(len);
+  for(let i=0;i<N;i++) out[i]=Math.random()*2-1;
+  for(let i=N;i<len;i++) out[i]=0.4985*(out[i-N]+out[i-N+1]);
+  const fade=Math.floor(sr*0.15);
+  for(let i=0;i<fade;i++) out[len-1-i]*=i/fade;
+  const b=audioCtx.createBuffer(1,len,sr); b.copyToChannel(out,0); return ksCache[key]=b;
+}
+function chordFreqs(name){   // 코드 이름 → 6번줄부터 1번줄까지 소리 높이 목록
+  const c=CHORDS[name], fr={};
+  for(const k in c.f){ const [s,fret]=c.f[k]; fr[s]=fret; }
+  const out=[];
+  for(let s=6;s>=1;s--){ if(c.m.includes(s)) continue; out.push(OPEN[s]*Math.pow(2,(fr[s]||0)/12)); }
+  return out;
+}
+function playChord(name,dir,dead){   // dead=true면 손 모양이 틀렸을 때 나는 "착" 소리
+  if(!soundOn||!audioCtx) return;
+  let fs=chordFreqs(name); if(dir==='U') fs=fs.slice().reverse();   // 업이면 반대 순서로 쓸어요
+  const t0=audioCtx.currentTime+0.01;
+  fs.forEach((f,i)=>{
+    const src=audioCtx.createBufferSource(), g=audioCtx.createGain();
+    src.buffer=pluck(f); g.gain.value=dead?0.05:0.22;
+    src.connect(g); g.connect(audioCtx.destination);
+    const st=t0+i*0.018; src.start(st); if(dead) src.stop(st+0.07);
+  });
+}
+function guideChordName(now){   // 지금 잡아야 하는 코드
+  if(G){ const t=(now-G.startT)/1000, b=Math.max(0,Math.floor(Math.floor(t/G.stepDur)/8)); return G.song.prog[b%G.song.prog.length]; }
+  return selChord||SONGS[$('song').value].prog[0];
+}
+function playForStrum(dir){   // 가상 손동작 모드에서만 소리가 나요 (실제 기타는 진짜 기타 소리!)
+  if(effMode()!=='virt'||!soundOn||!audioCtx) return;
+  const guide=guideChordName(performance.now());
+  let name=null;
+  if(curLeft){ name=matchChord(curLeft,guide)?guide:(Object.keys(CHORDS).find(n=>matchChord(curLeft,n))||null); }
+  flash.chord=name||'';
+  playChord(name||guide,dir,!name);
+}
+$('soundBtn').onclick=()=>{
+  soundOn=!soundOn; if(soundOn) initAudio();
+  $('soundBtn').classList.toggle('on',soundOn);
+  $('soundBtn').textContent=soundOn?'🔊 소리 켜짐':'🔇 소리 꺼짐';
+};
+/* 연습할 코드 고르기 버튼 (연습 시작 전, 코드 하나만 자유롭게 연습할 때) */
+function renderChordBtns(){
+  const row=$('chordRow'); row.innerHTML='';
+  Object.keys(CHORDS).forEach(n=>{
+    const b=document.createElement('button'); b.textContent=n; b.classList.toggle('on',selChord===n);
+    b.onclick=()=>{ if(G) return; selChord=(selChord===n?null:n); renderChordBtns(); };
+    row.appendChild(b);
+  });
+}
+$('song').onchange=()=>{ selChord=null; renderChordBtns(); };
+renderChordBtns();
+
 /* ---------- 5. 카메라 켜기 + 손 인식 시작 ---------- */
 async function startCam(){
   try{
+    initAudio();
     if(stream) stream.getTracks().forEach(t=>t.stop());
     const portrait = innerHeight>innerWidth;   // 휴대폰 세로면 세로 영상 요청
     stream = await navigator.mediaDevices.getUserMedia({audio:false,
@@ -253,14 +323,14 @@ const tgt=j=>G && j>=0 && j<G.bars*8 && G.song.pat[j%8]!=='-';
 const win=()=>Math.max(0.15,0.4*G.stepDur);
 function startGame(){
   if(!camOn){ setStatus('먼저 카메라를 켜주세요.'); return; }
-  audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+  initAudio();
   const s=SONGS[$('song').value];
   G={song:s, stepDur:60/s.bpm/2/speed, bars:s.prog.length*REPEAT, startT:performance.now()+3000,
      hits:0, miss:0, judged:{}, chordOK:{}, combo:0, maxCombo:0, modeTime:{real:0,virt:0}, lastT:performance.now()};
   lastStep=-99; $('startBtn').textContent='⏹ 연습 끝내기'; setStatus('');
 }
 function beep(accent){
-  if(!audioCtx) return;
+  if(!audioCtx||!soundOn) return;
   const o=audioCtx.createOscillator(), g=audioCtx.createGain();
   o.frequency.value=accent?1000:700; g.gain.value=0.06;
   o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.05);
@@ -268,6 +338,7 @@ function beep(accent){
 function say(txt,color){ fb={txt,color,t:performance.now()}; }
 function onStrum(dir,now){
   flash={t:now,dir};
+  playForStrum(dir);
   if(!G) return;
   const t=(now-G.startT)/1000, sd=G.stepDur;
   let best=-1,bd=9;
@@ -399,6 +470,7 @@ function onResults(res){
   const X=x=>(mirror?1-x:x)*W, Y=y=>y*H;
   const list=res.multiHandLandmarks||[];
   const {left,right}=assignHands(list);
+  curLeft=left;
   if(right) trackStrum(right,now);
   trail=trail.filter(p=>now-p.t<700);
   checkGuitar(now);
@@ -424,7 +496,7 @@ function onResults(res){
 
   // 코드 카드
   const song=G?G.song:SONGS[$('song').value];
-  let cur=song.prog[0], nxt=song.prog[1], t=0, step=0;
+  let cur=selChord||song.prog[0], nxt=selChord?'':song.prog[1], t=0, step=0;
   if(G){ t=(now-G.startT)/1000; step=Math.floor(t/G.stepDur); const b=Math.max(0,Math.floor(step/8));
     cur=song.prog[b%song.prog.length]; nxt=b+1<G.bars?song.prog[(b+1)%song.prog.length]:''; }
   const ok = left && matchChord(left,cur);
@@ -436,7 +508,7 @@ function onResults(res){
   if(G){ txt('🔥 콤보 '+G.combo,W/2+30*u,34*u,26*u,'#ffd24a','center');
     if(t<0) txt(String(Math.ceil(-t)),W/2,H/2,110*u,'#fff','center'); }
   if(now-fb.t<700) txt(fb.txt,W/2,H*0.45,34*u,fb.color,'center');
-  if(now-flash.t<350) txt(flash.dir==='D'?'⬇ 다운':'⬆ 업',W-16*u,H*0.3,24*u,'#ffa500','right');
+  if(now-flash.t<350) txt((flash.dir==='D'?'⬇ 다운':'⬆ 업')+(flash.chord?'  '+flash.chord:''),W-16*u,H*0.3,24*u,'#ffa500','right');
 
   // 안내 문구
   let tip='';
